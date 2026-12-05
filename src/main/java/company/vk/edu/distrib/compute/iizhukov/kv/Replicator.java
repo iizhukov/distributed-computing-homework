@@ -28,6 +28,9 @@ import org.slf4j.LoggerFactory;
 public final class Replicator implements AutoCloseable {
     private static final Logger log = LoggerFactory.getLogger(Replicator.class);
     private static final String INTERNAL_HEADER = "X-Replica-Request";
+    private static final String PUT = "PUT";
+    private static final String GET = "GET";
+    private static final String DELETE = "DELETE";
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(1);
     private static final int MIN_REPLICAS = 1;
     private static final int MIN_PORT = 1;
@@ -80,11 +83,7 @@ public final class Replicator implements AutoCloseable {
     private static Response collect(CompletionService<Response> completions, String method, int total, int ack) {
         int confirmed = 0;
         int remaining = total;
-        Response result = response(switch (method) {
-            case "GET" -> HttpStatus.NOT_FOUND;
-            case "PUT" -> HttpStatus.CREATED;
-            default -> HttpStatus.ACCEPTED;
-        });
+        Response result = response(initialStatus(method));
 
         try {
             while (confirmed < ack && confirmed + remaining >= ack) {
@@ -105,20 +104,30 @@ public final class Replicator implements AutoCloseable {
         return confirmed >= ack ? result : response(HttpStatus.SERVICE_UNAVAILABLE);
     }
 
+    private static HttpStatus initialStatus(String method) {
+        return switch (method) {
+            case GET -> HttpStatus.NOT_FOUND;
+            case PUT -> HttpStatus.CREATED;
+            default -> HttpStatus.ACCEPTED;
+        };
+    }
+
     private static Response take(CompletionService<Response> completions) throws InterruptedException {
         try {
             return completions.take().get();
         } catch (ExecutionException e) {
-            log.error("Replica operation failed", e.getCause());
+            if (log.isErrorEnabled()) {
+                log.error("Replica operation failed", e.getCause());
+            }
             return response(HttpStatus.SERVICE_UNAVAILABLE);
         }
     }
 
     private static boolean successful(Response response, String method) {
         return switch (method) {
-            case "GET" -> response.status() == HttpStatus.OK.code() || response.status() == HttpStatus.NOT_FOUND.code();
-            case "PUT" -> response.status() == HttpStatus.CREATED.code();
-            case "DELETE" -> response.status() == HttpStatus.ACCEPTED.code();
+            case GET -> response.status() == HttpStatus.OK.code() || response.status() == HttpStatus.NOT_FOUND.code();
+            case PUT -> response.status() == HttpStatus.CREATED.code();
+            case DELETE -> response.status() == HttpStatus.ACCEPTED.code();
             default -> false;
         };
     }
@@ -126,12 +135,12 @@ public final class Replicator implements AutoCloseable {
     private Response local(Request request, String key) {
         try {
             return switch (request.method()) {
-                case "GET" -> Response.builder().setStatus(HttpStatus.OK).setContent(dao.get(key)).build();
-                case "PUT" -> {
+                case GET -> Response.builder().setStatus(HttpStatus.OK).setContent(dao.get(key)).build();
+                case PUT -> {
                     dao.upsert(key, request.rawBody());
                     yield response(HttpStatus.CREATED);
                 }
-                case "DELETE" -> {
+                case DELETE -> {
                     dao.delete(key);
                     yield response(HttpStatus.ACCEPTED);
                 }
@@ -140,7 +149,9 @@ public final class Replicator implements AutoCloseable {
         } catch (NoSuchElementException e) {
             return response(HttpStatus.NOT_FOUND);
         } catch (IOException e) {
-            log.error("Local storage operation failed", e);
+            if (log.isErrorEnabled()) {
+                log.error("Local storage operation failed", e);
+            }
             return response(HttpStatus.SERVICE_UNAVAILABLE);
         }
     }
@@ -148,7 +159,7 @@ public final class Replicator implements AutoCloseable {
     private Response remote(int replica, Request request, String key) {
         String url = "http://localhost:" + replica + "/v0/entity?id="
                 + URLEncoder.encode(key, StandardCharsets.UTF_8);
-        var body = "PUT".equals(request.method())
+        var body = PUT.equals(request.method())
                 ? HttpRequest.BodyPublishers.ofByteArray(request.rawBody()) : HttpRequest.BodyPublishers.noBody();
         var forwarded = HttpRequest.newBuilder(URI.create(url)).timeout(REQUEST_TIMEOUT)
                 .header(INTERNAL_HEADER, Boolean.TRUE.toString()).method(request.method(), body).build();
