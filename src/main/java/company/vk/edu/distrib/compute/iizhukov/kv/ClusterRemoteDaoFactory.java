@@ -35,7 +35,7 @@ public final class ClusterRemoteDaoFactory implements RemoteDaoFactory<String> {
         }
     }
 
-    private static int nodeForKey(String key, int... nodes) {
+    static int nodeForKey(String key, int... nodes) {
         byte[] keyBytes = key.getBytes(StandardCharsets.UTF_8);
         var digest = newDigest();
         int selected = nodes[0];
